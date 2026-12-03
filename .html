@@ -1,0 +1,1010 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>VM x86 — Emulador v86</title>
+<style>
+  :root {
+    --bg: #05070d;
+    --panel: #0b1020;
+    --panel-2: #0f1830;
+    --border: #1c2c57;
+    --blue: #3b82f6;
+    --blue-glow: #60a5fa;
+    --cyan: #22d3ee;
+    --text: #cfe0ff;
+    --muted: #6b7fa8;
+    --ok: #22c55e;
+    --warn: #f59e0b;
+    --err: #ef4444;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    background: radial-gradient(ellipse at top, #0a1430 0%, var(--bg) 60%);
+    color: var(--text);
+    font-family: "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
+    display: flex; flex-direction: column;
+  }
+  header {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 10px 16px; border-bottom: 1px solid var(--border);
+    background: rgba(11,16,32,.9); backdrop-filter: blur(6px);
+    flex-wrap: wrap; gap: 8px;
+  }
+  header h1 {
+    margin: 0; font-size: 16px; font-weight: 600; letter-spacing: .5px;
+    font-family: ui-monospace, Consolas, monospace; color: var(--blue-glow);
+  }
+  .stats { display: flex; gap: 14px; font-family: ui-monospace, Consolas, monospace; font-size: 13px; align-items: center; }
+  .badge {
+    padding: 3px 10px; border-radius: 999px; border: 1px solid var(--border);
+    background: var(--panel-2); font-size: 12px; text-transform: uppercase; letter-spacing: 1px;
+  }
+  .badge.stopped { color: var(--muted); }
+  .badge.running { color: var(--ok); border-color: #14532d; box-shadow: 0 0 10px rgba(34,197,94,.25); }
+  .badge.paused  { color: var(--warn); border-color: #78350f; }
+  .badge.error   { color: var(--err); border-color: #7f1d1d; }
+
+  main {
+    flex: 1; display: grid; gap: 14px; padding: 14px;
+    grid-template-columns: minmax(0, 1fr) 320px;
+    min-height: 0;
+  }
+
+  @media (max-width: 900px) {
+    body { height: auto; min-height: 100%; }
+    main { flex: none; grid-template-columns: 1fr; }
+    .screen-frame { min-height: 60vh; }
+  }
+
+  /* ---------- Tela ---------- */
+  .display-wrap {
+    display: flex; flex-direction: column; gap: 10px; min-width: 0;
+  }
+  .toolbar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .arrows { display: flex; gap: 6px; margin-left: auto; }
+  .screen-frame {
+    flex: 1; min-height: 360px; position: relative;
+    background: #000; border: 1px solid var(--border); border-radius: 10px;
+    box-shadow: 0 0 0 1px #0a1a40, 0 0 40px rgba(59,130,246,.12) inset;
+    overflow: hidden; display: flex; align-items: center; justify-content: center;
+  }
+
+  .screen-frame:fullscreen, .screen-frame:-webkit-full-screen {
+    width: 100vw; height: 100vh; min-height: 0;
+    border: 0; border-radius: 0; box-shadow: none; background: #000;
+  }
+
+  .screen-frame.fake-fs {
+    position: fixed; inset: 0; z-index: 1000;
+    width: 100vw; height: 100vh; min-height: 0;
+    border: 0; border-radius: 0; box-shadow: none; background: #000;
+  }
+  #btnExitFake {
+    display: none;
+    position: absolute; top: 8px; right: 8px; z-index: 1001;
+    background: rgba(11,16,32,.85); border-color: var(--cyan); color: var(--cyan);
+  }
+  .screen-frame.fake-fs #btnExitFake { display: block; }
+
+  #screen_container {
+    width: 100%;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+  }
+  #screen_container canvas {
+    display: block;
+    width: 100%;
+    height: auto;
+    max-height: 100%;
+    object-fit: contain;
+    image-rendering: pixelated;
+    cursor: crosshair;
+  }
+  #screen_container > div {
+    font-family: "Courier New", Courier, ui-monospace, Consolas, monospace;
+    white-space: pre;
+    letter-spacing: 0;
+    font-variant-ligatures: none;
+    line-height: 1;
+  }
+
+  .placeholder {
+    position: absolute; inset: 0; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 8px; color: var(--muted);
+    pointer-events: none; text-align: center; padding: 20px;
+    font-family: ui-monospace, Consolas, monospace;
+  }
+  .placeholder.hidden { display: none; }
+  .placeholder .big { font-size: 22px; color: var(--blue-glow); }
+  .error-box {
+    position: absolute; left: 12px; right: 12px; top: 12px; display: none;
+    background: #2a0b0b; border: 1px solid #7f1d1d; color: #fecaca;
+    padding: 10px 12px; border-radius: 8px; font-size: 13px; white-space: pre-wrap; z-index: 5;
+  }
+  .error-box.show { display: block; }
+
+  /* ---------- Botões ---------- */
+  button {
+    background: linear-gradient(180deg, #14215a, #0c1640);
+    color: var(--text); border: 1px solid var(--border); border-radius: 8px;
+    padding: 8px 12px; font-size: 13px; cursor: pointer; transition: all .15s;
+  }
+  button:hover:not(:disabled) { border-color: var(--blue); box-shadow: 0 0 10px rgba(59,130,246,.35); }
+  button:disabled { opacity: .4; cursor: not-allowed; }
+  button.primary { background: linear-gradient(180deg, #1d4ed8, #1e3a8a); border-color: var(--blue); color: #fff; }
+  button.danger  { background: linear-gradient(180deg, #5b1111, #2a0707); border-color: #7f1d1d; }
+  button.active  { border-color: var(--cyan); color: var(--cyan); box-shadow: 0 0 10px rgba(34,211,238,.35); }
+  button.arrow   { min-width: 46px; padding: 8px 10px; font-size: 16px; }
+
+  #kbInput {
+    position: fixed; left: 0; top: 0; width: 1px; height: 1px;
+    opacity: 0; border: 0; padding: 0; margin: 0; font-size: 16px; pointer-events: none;
+  }
+
+  /* ---------- Painel ---------- */
+  aside {
+    display: flex; flex-direction: column; gap: 12px; overflow-y: auto; min-height: 0;
+  }
+  .card {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px;
+  }
+  .card h2 {
+    margin: 0 0 10px; font-size: 12px; text-transform: uppercase; letter-spacing: 1.5px;
+    color: var(--cyan); font-family: ui-monospace, Consolas, monospace;
+  }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 8px; }
+  .row:last-child { margin-bottom: 0; }
+  label { font-size: 12px; color: var(--muted); display: block; margin-bottom: 4px; }
+  select, input[type=file] {
+    background: var(--panel-2); color: var(--text); border: 1px solid var(--border);
+    border-radius: 8px; padding: 7px 9px; font-size: 13px; width: 100%;
+  }
+  input[type=file] { padding: 6px; }
+  .file-info { font-size: 12px; color: var(--muted); font-family: ui-monospace, Consolas, monospace; word-break: break-all; }
+  .file-info b { color: var(--blue-glow); font-weight: 500; }
+  .hint { font-size: 11px; color: var(--muted); margin-top: 6px; line-height: 1.4; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .log {
+    font-family: ui-monospace, Consolas, monospace; font-size: 11px; color: #7dd3fc;
+    background: #04060c; border: 1px solid var(--border); border-radius: 8px;
+    padding: 8px; height: 120px; overflow-y: auto; white-space: pre-wrap;
+  }
+  .progress {
+    height: 8px; background: #04060c; border: 1px solid var(--border);
+    border-radius: 6px; overflow: hidden; margin-top: 10px;
+  }
+  .progress > div {
+    height: 100%; width: 0%;
+    background: linear-gradient(90deg, var(--blue), var(--cyan));
+    transition: width .2s;
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>▣ VM x86 // v86</h1>
+  <div class="stats">
+    <span id="statusBadge" class="badge stopped">Parada</span>
+    <span>FPS: <b id="fpsVal">0</b></span>
+    <span>Velocidade: <b id="speedVal">—</b></span>
+  </div>
+</header>
+
+<input id="kbInput" type="text" autocapitalize="off" autocomplete="off"
+       autocorrect="off" spellcheck="false" aria-hidden="true" tabindex="-1">
+
+<main>
+  <!-- ======================= TELA ======================= -->
+  <section class="display-wrap">
+    <div class="toolbar">
+      <button id="btnCapture" disabled>Capturar mouse</button>
+      <button id="btnFullscreen" disabled>Tela cheia</button>
+      <button id="btnCAD" disabled>Ctrl+Alt+Del</button>
+      <button id="btnKeyboard" disabled>⌨️ Abrir teclado</button>
+      <div class="arrows">
+        <button id="btnUp"    class="arrow" disabled title="Seta para cima">⬆️</button>
+        <button id="btnRight" class="arrow" disabled title="Seta para a direita">➡️</button>
+        <button id="btnDown"  class="arrow" disabled title="Seta para baixo">⬇️</button>
+        <button id="btnLeft"  class="arrow" disabled title="Seta para a esquerda">⬅️</button>
+      </div>
+    </div>
+
+    <div class="screen-frame">
+      <div id="screen_container">
+        <div></div>
+        <canvas></canvas>
+      </div>
+
+      <div id="placeholder" class="placeholder">
+        <div class="big">VM DESLIGADA</div>
+        <div>Escolha um sistema ou os dispositivos no painel à direita e clique em <b>Iniciar</b>.</div>
+      </div>
+      <div id="errorBox" class="error-box"></div>
+      <button id="btnExitFake">✕ Sair</button>
+    </div>
+  </section>
+
+  <!-- ======================= PAINEL ======================= -->
+  <aside>
+    <!-- ===== NOVO: Baixar sistema pronto ===== -->
+    <div class="card">
+      <h2>Baixar sistema pronto</h2>
+      <label for="sysSelect">Sistema operacional</label>
+      <select id="sysSelect"></select>
+      <div class="row" style="margin-top:8px">
+        <button id="btnSysDownload" class="primary" style="flex:1">Baixar e carregar</button>
+        <button id="btnSysCancel" class="danger" disabled>Cancelar</button>
+      </div>
+      <div class="progress"><div id="sysBar"></div></div>
+      <div class="file-info" id="sysInfo" style="margin-top:8px">Nenhum download em andamento.</div>
+      <div class="hint" id="sysNote"></div>
+    </div>
+
+    <!-- Controles de energia -->
+    <div class="card">
+      <h2>Energia e boot</h2>
+      <div class="grid2">
+        <button id="btnPower" class="primary">Iniciar</button>
+        <button id="btnStop" class="danger" disabled>Parar</button>
+        <button id="btnPause" disabled>Pausar</button>
+        <button id="btnReset" disabled>Reiniciar</button>
+      </div>
+      <div class="row" style="margin-top:10px">
+        <div style="flex:1">
+          <label for="bootOrder">Ordem de boot</label>
+          <select id="bootOrder">
+            <option value="cd">CD-ROM primeiro</option>
+            <option value="hdd">HDD primeiro</option>
+          </select>
+        </div>
+        <div style="flex:1">
+          <label for="ramSize">Memória RAM</label>
+          <select id="ramSize">
+            <option value="64">64 MB</option>
+            <option value="128" selected>128 MB</option>
+            <option value="256">256 MB</option>
+            <option value="512">512 MB</option>
+          </select>
+        </div>
+      </div>
+      <div class="hint">Alterações de boot e RAM são aplicadas no próximo <b>Iniciar</b>.</div>
+    </div>
+
+    <!-- CD-ROM -->
+    <div class="card">
+      <h2>CD-ROM (.iso)</h2>
+      <input type="file" id="cdInput" accept=".iso,.img,application/x-iso9660-image">
+      <div class="row" style="margin-top:8px">
+        <button id="btnCdEject" disabled>Ejetar</button>
+      </div>
+      <div class="file-info" id="cdInfo">Nenhum ISO carregado.</div>
+      <div class="hint">Trocar ou ejetar o CD com a VM ligada reinicia a máquina para aplicar.</div>
+    </div>
+
+    <!-- HDD -->
+    <div class="card">
+      <h2>Disco rígido (HDD .img)</h2>
+      <label for="hddSize">Criar HDD vazio na RAM</label>
+      <div class="row">
+        <select id="hddSize" style="flex:1">
+          <option value="32">32 MB</option>
+          <option value="64">64 MB</option>
+          <option value="128">128 MB</option>
+          <option value="256">256 MB</option>
+          <option value="512">512 MB</option>
+        </select>
+        <button id="btnCreateHdd">Criar</button>
+      </div>
+      <label for="hddInput" style="margin-top:8px">Ou carregar um .img existente</label>
+      <input type="file" id="hddInput" accept=".img,.raw,.bin,.hdd">
+      <div class="row" style="margin-top:8px">
+        <button id="btnDownloadHdd" disabled>Baixar HDD (.img)</button>
+        <button id="btnRemoveHdd" class="danger" disabled>Remover</button>
+      </div>
+      <div class="file-info" id="hddInfo">Nenhum HDD configurado.</div>
+      <div class="hint">HDDs criados na RAM são zerados e precisam ser particionados/formatados dentro da VM. O download salva o estado atual do disco.</div>
+    </div>
+
+    <!-- Disquete -->
+    <div class="card">
+      <h2>Disquete (Floppy .img)</h2>
+      <input type="file" id="fdaInput" accept=".img,.ima,.flp,.bin">
+      <div class="row" style="margin-top:8px">
+        <button id="btnFdaRemove" disabled>Remover</button>
+      </div>
+      <div class="file-info" id="fdaInfo">Nenhum disquete carregado.</div>
+    </div>
+
+    <!-- Log -->
+    <div class="card">
+      <h2>Log do sistema</h2>
+      <div class="log" id="log"></div>
+    </div>
+  </aside>
+</main>
+
+<script>
+/* =====================================================================
+   CONFIGURAÇÃO DE URLs
+   ---------------------------------------------------------------------
+   libv86.js e v86.wasm: pacote npm v86 (jsDelivr), versão pinada abaixo.
+   BIOS (seabios.bin, vgabios.bin): repositório oficial copy/v86 no GitHub.
+   ===================================================================== */
+const V86_VERSION = "0.5.319";
+const V86_CDN = `https://cdn.jsdelivr.net/npm/v86@${V86_VERSION}/`;
+const BIOS_BASE = "https://raw.githubusercontent.com/copy/v86/master/bios/";
+const URLS = {
+  lib:     V86_CDN + "build/libv86.js",
+  wasm:    V86_CDN + "build/v86.wasm",
+  bios:    BIOS_BASE + "seabios.bin",
+  vgabios: BIOS_BASE + "vgabios.bin",
+};
+
+/* ======================================================================
+   CATÁLOGO DE SISTEMAS PARA DOWNLOAD
+   ----------------------------------------------------------------------
+   kind: "cd"  -> vai para o CD-ROM (ISO)
+         "hdd" -> vai para o disco rígido (imagem de disco já instalada)
+   ram:  RAM recomendada (MB) para o sistema
+   Se alguma URL deixar de funcionar, troque pelo link atual das imagens
+   de exemplo do projeto v86 (pasta images em copy.sh/v86).
+   Obs.: o download só funciona se o servidor permitir CORS.
+   ====================================================================== */
+const SYSTEMS = [
+  {
+    id: "linux32",
+    label: "Linux 32-bit antigo (Buildroot, ISO)",
+    kind: "cd",
+    ram: "64",
+    url: "https://copy.sh/v86/images/linux.iso",
+    note: "Linux 32-bit leve e antigo, sem instalação. Já inicia direto no terminal.",
+  },
+  {
+    id: "win2000",
+    label: "Windows 2000 32-bit (HDD pronto)",
+    kind: "hdd",
+    ram: "128",
+    url: "https://copy.sh/v86/images/windows2000.img",
+    note: "Windows 2000 já instalado em disco. Ordem de boot ajustada para HDD.",
+  },
+  {
+    id: "win98",
+    label: "Windows 98 32-bit (HDD pronto)",
+    kind: "hdd",
+    ram: "128",
+    url: "https://copy.sh/v86/images/windows98.img",
+    note: "Windows 98 já instalado em disco. Ordem de boot ajustada para HDD.",
+  },
+];
+
+/* Valores de boot_order usados nos exemplos oficiais da v86:
+   0x213 = CD-ROM primeiro, 0x123 = HDD primeiro. */
+const BOOT_ORDER = { cd: 0x213, hdd: 0x123 };
+
+/* ---------- Estado ---------- */
+const state = {
+  emulator: null,
+  status: "stopped",
+  cd:  { buffer: null, name: "" },
+  hdd: { buffer: null, name: "", isRam: false, sizeMB: 0 },
+  fda: { buffer: null, name: "" },
+  fps: 0,
+  frameCount: 0,
+  lastInstr: null,
+  fakeFullscreen: false,
+  sysAbort: null,
+};
+
+/* ---------- Elementos ---------- */
+const $ = (id) => document.getElementById(id);
+const el = {
+  badge: $("statusBadge"), fps: $("fpsVal"), speed: $("speedVal"),
+  placeholder: $("placeholder"), errorBox: $("errorBox"), log: $("log"),
+  btnPower: $("btnPower"), btnStop: $("btnStop"), btnPause: $("btnPause"), btnReset: $("btnReset"),
+  btnCapture: $("btnCapture"), btnFullscreen: $("btnFullscreen"), btnCAD: $("btnCAD"),
+  btnKeyboard: $("btnKeyboard"), kbInput: $("kbInput"),
+  btnUp: $("btnUp"), btnDown: $("btnDown"), btnLeft: $("btnLeft"), btnRight: $("btnRight"),
+  bootOrder: $("bootOrder"), ramSize: $("ramSize"),
+  cdInput: $("cdInput"), cdInfo: $("cdInfo"), btnCdEject: $("btnCdEject"),
+  hddSize: $("hddSize"), btnCreateHdd: $("btnCreateHdd"), hddInput: $("hddInput"),
+  hddInfo: $("hddInfo"), btnDownloadHdd: $("btnDownloadHdd"), btnRemoveHdd: $("btnRemoveHdd"),
+  fdaInput: $("fdaInput"), fdaInfo: $("fdaInfo"), btnFdaRemove: $("btnFdaRemove"),
+  sysSelect: $("sysSelect"), btnSysDownload: $("btnSysDownload"), btnSysCancel: $("btnSysCancel"),
+  sysBar: $("sysBar"), sysInfo: $("sysInfo"), sysNote: $("sysNote"),
+  screen: $("screen_container"),
+  frame: document.querySelector(".screen-frame"),
+  btnExitFake: $("btnExitFake"),
+};
+
+/* ---------- Utilidades ---------- */
+function log(msg) {
+  const t = new Date().toLocaleTimeString("pt-BR");
+  el.log.textContent += `[${t}] ${msg}\n`;
+  el.log.scrollTop = el.log.scrollHeight;
+}
+function showError(msg) {
+  el.errorBox.textContent = msg;
+  el.errorBox.classList.add("show");
+  setStatus("error");
+  log("ERRO: " + msg);
+}
+function clearError() { el.errorBox.classList.remove("show"); }
+function fmtBytes(n) {
+  if (n >= 1024 * 1024) return (n / 1024 / 1024).toFixed(1) + " MB";
+  if (n >= 1024) return (n / 1024).toFixed(1) + " KB";
+  return n + " B";
+}
+function setStatus(s) {
+  state.status = s;
+  const labels = { stopped: "Parada", running: "Rodando", paused: "Pausada", error: "Erro" };
+  el.badge.textContent = labels[s];
+  el.badge.className = "badge " + s;
+  el.placeholder.classList.toggle("hidden", s === "running" || s === "paused");
+  refreshButtons();
+}
+function refreshButtons() {
+  const on = state.status === "running" || state.status === "paused";
+  const downloading = !!state.sysAbort;
+  el.btnPower.disabled = on;
+  el.btnStop.disabled = !on;
+  el.btnPause.disabled = !on;
+  el.btnPause.textContent = state.status === "paused" ? "Continuar" : "Pausar";
+  el.btnReset.disabled = !on;
+  el.btnCapture.disabled = !on;
+  el.btnFullscreen.disabled = !on;
+  el.btnCAD.disabled = !on;
+  el.btnKeyboard.disabled = !on;
+  el.btnUp.disabled = !on;
+  el.btnDown.disabled = !on;
+  el.btnLeft.disabled = !on;
+  el.btnRight.disabled = !on;
+  el.btnCdEject.disabled = !state.cd.buffer;
+  el.btnDownloadHdd.disabled = !state.hdd.buffer;
+  el.btnRemoveHdd.disabled = !state.hdd.buffer;
+  el.btnFdaRemove.disabled = !state.fda.buffer;
+  el.btnSysDownload.disabled = downloading;
+  el.btnSysCancel.disabled = !downloading;
+  el.sysSelect.disabled = downloading;
+}
+
+/* ---------- Carregamento do núcleo v86 com tratamento de erro ---------- */
+function loadScript(url) {
+  return new Promise((resolve, reject) => {
+    const s = document.createElement("script");
+    s.src = url;
+    s.async = true;
+    s.onload = () => resolve();
+    s.onerror = () => reject(new Error(`Falha ao carregar script: ${url}`));
+    document.head.appendChild(s);
+  });
+}
+
+async function ensureV86Lib() {
+  if (window.V86) return;
+  log("Carregando libv86.js...");
+  try {
+    await loadScript(URLS.lib);
+  } catch (e) {
+    throw new Error(
+      `${e.message}\n\nVerifique sua conexão ou a URL em URLS.lib. ` +
+      `Para hospedagem local, aponte para build/libv86.js do pacote v86.`
+    );
+  }
+  if (!window.V86) {
+    throw new Error("libv86.js carregou, mas o objeto V86 não está disponível. Versão incompatível?");
+  }
+}
+
+async function checkBinary(label, url) {
+  try {
+    const r = await fetch(url, { method: "HEAD", cache: "no-cache" });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  } catch (e) {
+    throw new Error(
+      `Não foi possível carregar ${label} (${url}).\n` +
+      `Motivo: ${e.message}.\n` +
+      `Confira o caminho em URLS se estiver hospedando localmente.`
+    );
+  }
+}
+
+/* ---------- Ciclo de vida da VM ---------- */
+async function powerOn() {
+  clearError();
+  try {
+    log("Verificando arquivos do núcleo...");
+    await checkBinary("v86.wasm", URLS.wasm);
+    await checkBinary("seabios.bin", URLS.bios);
+    await checkBinary("vgabios.bin", URLS.vgabios);
+    await ensureV86Lib();
+  } catch (e) {
+    showError(e.message);
+    return;
+  }
+
+  if (state.emulator) destroyEmulator();
+
+  const ramMB = parseInt(el.ramSize.value, 10);
+  const opts = {
+    wasm_path: URLS.wasm,
+    memory_size: ramMB * 1024 * 1024,
+    vga_memory_size: 8 * 1024 * 1024,
+    screen_container: el.screen,
+    bios: { url: URLS.bios },
+    vga_bios: { url: URLS.vgabios },
+    boot_order: BOOT_ORDER[el.bootOrder.value],
+    autostart: true,
+  };
+  if (state.cd.buffer)  opts.cdrom = { buffer: state.cd.buffer };
+  if (state.hdd.buffer) opts.hda   = { buffer: state.hdd.buffer };
+  if (state.fda.buffer) opts.fda   = { buffer: state.fda.buffer };
+
+  try {
+    state.emulator = new V86(opts);
+  } catch (e) {
+    showError("Falha ao criar a VM: " + e.message);
+    return;
+  }
+
+  const em = state.emulator;
+  em.add_listener("emulator-started", () => { setStatus("running"); log("VM iniciada."); });
+  em.add_listener("emulator-stopped", () => { if (state.status !== "stopped") { setStatus("stopped"); log("VM parada."); } });
+  em.add_listener("screen-fill-buffer-end", () => { state.frameCount++; });
+
+  log(`Iniciando VM: ${ramMB} MB RAM, boot=${el.bootOrder.value}`);
+  setStatus("running");
+}
+
+function destroyEmulator() {
+  if (!state.emulator) return;
+  try { state.emulator.destroy(); } catch (_) {}
+  state.emulator = null;
+}
+
+function stopVM() {
+  if (state.emulator) {
+    try { state.emulator.stop(); } catch (_) {}
+  }
+  destroyEmulator();
+  setStatus("stopped");
+  log("VM desligada.");
+}
+
+function togglePause() {
+  if (!state.emulator) return;
+  if (state.status === "running") {
+    state.emulator.stop();
+    setStatus("paused");
+    log("VM pausada.");
+  } else if (state.status === "paused") {
+    state.emulator.run();
+    setStatus("running");
+    log("VM retomada.");
+  }
+}
+
+function resetVM() {
+  if (!state.emulator) return;
+  state.emulator.restart();
+  log("Reinício (reset) enviado.");
+}
+
+function sendCtrlAltDel() {
+  if (!state.emulator) return;
+  state.emulator.keyboard_send_scancodes([0x1d, 0x38, 0xe0, 0x53, 0xe0, 0xd3, 0xb8, 0x9d]);
+  log("Ctrl+Alt+Del enviado.");
+}
+
+/* Trocas de mídia: a v86 define drives na criação, então reinicia a VM. */
+function applyMediaChange() {
+  if (state.status === "running" || state.status === "paused") {
+    log("Aplicando troca de mídia (reinício)...");
+    powerOn();
+  }
+}
+
+/* ---------- Baixar sistema pronto ---------- */
+function setSysProgress(pct) {
+  el.sysBar.style.width = Math.max(0, Math.min(100, pct)) + "%";
+}
+
+function populateSystems() {
+  SYSTEMS.forEach((s, i) => {
+    const opt = document.createElement("option");
+    opt.value = i;
+    opt.textContent = s.label;
+    el.sysSelect.appendChild(opt);
+  });
+  el.sysSelect.addEventListener("change", showSysNote);
+  showSysNote();
+}
+
+function showSysNote() {
+  const s = SYSTEMS[el.sysSelect.value];
+  el.sysNote.textContent = s ? s.note : "";
+}
+
+/* Baixa o arquivo mostrando progresso. Retorna um ArrayBuffer. */
+async function fetchSystem(sys, signal) {
+  const r = await fetch(sys.url, { signal, cache: "force-cache" });
+  if (!r.ok) throw new Error(`HTTP ${r.status} ao baixar ${sys.label}`);
+
+  const total = parseInt(r.headers.get("content-length") || "0", 10);
+
+  // Sem streaming (navegador antigo): baixa tudo de uma vez
+  if (!r.body || !r.body.getReader) {
+    setSysProgress(100);
+    return await r.arrayBuffer();
+  }
+
+  const reader = r.body.getReader();
+  const chunks = [];
+  let received = 0;
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    received += value.length;
+    if (total) setSysProgress((received / total) * 100);
+    el.sysInfo.textContent = `Baixando ${sys.label}: ${fmtBytes(received)}` +
+                             (total ? ` / ${fmtBytes(total)}` : "");
+  }
+
+  const out = new Uint8Array(received);
+  let offset = 0;
+  for (const c of chunks) { out.set(c, offset); offset += c.length; }
+  setSysProgress(100);
+  return out.buffer;
+}
+
+async function downloadSystem() {
+  const sys = SYSTEMS[el.sysSelect.value];
+  if (!sys) return;
+
+  if (state.emulator) {
+    log("Aviso: a VM está ligada. O sistema será aplicado no próximo Iniciar/reinício.");
+  }
+
+  state.sysAbort = new AbortController();
+  refreshButtons();
+  setSysProgress(0);
+  el.sysInfo.textContent = `Iniciando download: ${sys.label}...`;
+  log(`Baixando sistema: ${sys.label}`);
+
+  try {
+    const buffer = await fetchSystem(sys, state.sysAbort.signal);
+    const size = buffer.byteLength;
+
+    if (sys.kind === "cd") {
+      state.cd = { buffer, name: sys.label + ".iso" };
+      el.cdInfo.innerHTML = `<b>${state.cd.name}</b> · ${fmtBytes(size)}`;
+      el.bootOrder.value = "cd";
+    } else {
+      state.hdd = {
+        buffer,
+        name: sys.label + ".img",
+        isRam: false,
+        sizeMB: Math.round(size / 1024 / 1024),
+      };
+      el.hddInfo.innerHTML = `<b>${state.hdd.name}</b> · ${fmtBytes(size)}`;
+      el.bootOrder.value = "hdd";
+    }
+
+    el.ramSize.value = sys.ram;
+    el.sysInfo.innerHTML = `<b>${sys.label}</b> · ${fmtBytes(size)} carregado.`;
+    log(`Sistema carregado: ${sys.label} (${fmtBytes(size)}). Clique em Iniciar.`);
+    state.sysAbort = null;
+    refreshButtons();
+    applyMediaChange();
+  } catch (err) {
+    state.sysAbort = null;
+    refreshButtons();
+    setSysProgress(0);
+    if (err.name === "AbortError") {
+      el.sysInfo.textContent = "Download cancelado.";
+      log("Download cancelado pelo usuário.");
+    } else {
+      el.sysInfo.textContent = "Falha no download.";
+      showError(
+        `Não foi possível baixar ${sys.label}.\n${err.message}\n` +
+        `Se o erro for de rede/CORS, baixe o arquivo manualmente e use o campo ` +
+        `CD-ROM ou HDD ao lado, ou troque a URL em SYSTEMS.`
+      );
+    }
+  }
+}
+
+el.btnSysDownload.addEventListener("click", downloadSystem);
+el.btnSysCancel.addEventListener("click", () => {
+  if (state.sysAbort) state.sysAbort.abort();
+});
+
+/* ---------- Teclado virtual ---------- */
+const KB_SENTINEL = "\u200b";
+const SC = { BACKSPACE: 0x0e, ENTER: 0x1c, TAB: 0x0f, ESC: 0x01 };
+
+function sendKeyPress(make) {
+  if (state.emulator) state.emulator.keyboard_send_scancodes([make, make | 0x80]);
+}
+
+el.kbInput.value = KB_SENTINEL;
+
+el.kbInput.addEventListener("input", (e) => {
+  if (!state.emulator) return;
+  const type = e.inputType || "";
+  if (type.startsWith("delete")) {
+    sendKeyPress(SC.BACKSPACE);
+  } else if (e.data) {
+    const text = e.data.replace(/\u200b/g, "");
+    if (text) state.emulator.keyboard_send_text(text);
+  }
+  el.kbInput.value = KB_SENTINEL;
+});
+
+el.kbInput.addEventListener("keydown", (e) => {
+  if (!state.emulator) return;
+  if (e.key === "Enter") { sendKeyPress(SC.ENTER); e.preventDefault(); }
+  else if (e.key === "Tab") { sendKeyPress(SC.TAB); e.preventDefault(); }
+  else if (e.key === "Escape") { sendKeyPress(SC.ESC); e.preventDefault(); }
+});
+
+el.kbInput.addEventListener("blur", () => {
+  el.btnKeyboard.classList.remove("active");
+  el.btnKeyboard.textContent = "⌨️ Abrir teclado";
+});
+el.kbInput.addEventListener("focus", () => {
+  el.btnKeyboard.classList.add("active");
+  el.btnKeyboard.textContent = "⌨️ Fechar teclado";
+});
+
+el.btnKeyboard.addEventListener("click", () => {
+  if (document.activeElement === el.kbInput) {
+    el.kbInput.blur();
+  } else {
+    el.kbInput.value = KB_SENTINEL;
+    el.kbInput.focus();
+    el.screen.scrollIntoView({ block: "center", behavior: "smooth" });
+  }
+});
+
+/* ---------- Setas ---------- */
+const ARROWS = { up: 0x48, down: 0x50, left: 0x4b, right: 0x4d };
+
+function sendArrow(name) {
+  if (!state.emulator) return;
+  const code = ARROWS[name];
+  state.emulator.keyboard_send_scancodes([0xe0, code, 0xe0, code | 0x80]);
+}
+
+el.btnUp.addEventListener("click",    () => sendArrow("up"));
+el.btnDown.addEventListener("click",  () => sendArrow("down"));
+el.btnLeft.addEventListener("click",  () => sendArrow("left"));
+el.btnRight.addEventListener("click", () => sendArrow("right"));
+
+/* ---------- Tela cheia ---------- */
+function isRealFullscreen() {
+  return !!(document.fullscreenElement || document.webkitFullscreenElement);
+}
+
+function setFakeFullscreen(on) {
+  state.fakeFullscreen = on;
+  el.frame.classList.toggle("fake-fs", on);
+  document.body.style.overflow = on ? "hidden" : "";
+  refreshFullscreenButton();
+}
+
+function refreshFullscreenButton() {
+  const active = isRealFullscreen() || state.fakeFullscreen;
+  el.btnFullscreen.textContent = active ? "Sair da tela cheia" : "Tela cheia";
+}
+
+async function enterFullscreen() {
+  const request = el.frame.requestFullscreen || el.frame.webkitRequestFullscreen;
+  if (request) {
+    try {
+      await request.call(el.frame);
+      log("Tela cheia ativada.");
+      return;
+    } catch (err) {
+      log("Tela cheia do navegador recusada (" + err.message + "). Usando modo interno.");
+    }
+  } else {
+    log("Navegador sem API de tela cheia. Usando modo interno.");
+  }
+  setFakeFullscreen(true);
+  log("Tela cheia interna ativada.");
+}
+
+async function exitFullscreen() {
+  if (isRealFullscreen()) {
+    const exit = document.exitFullscreen || document.webkitExitFullscreen;
+    try { await exit.call(document); } catch (_) {}
+  }
+  if (state.fakeFullscreen) setFakeFullscreen(false);
+  log("Tela cheia desativada.");
+}
+
+el.btnFullscreen.addEventListener("click", () => {
+  if (isRealFullscreen() || state.fakeFullscreen) exitFullscreen();
+  else enterFullscreen();
+});
+el.btnExitFake.addEventListener("click", exitFullscreen);
+document.addEventListener("fullscreenchange", refreshFullscreenButton);
+document.addEventListener("webkitfullscreenchange", refreshFullscreenButton);
+
+/* ---------- Leitura de arquivos locais ---------- */
+function readFileAsBuffer(file) {
+  return file.arrayBuffer();
+}
+
+/* ---------- CD-ROM ---------- */
+el.cdInput.addEventListener("change", async (e) => {
+  const f = e.target.files[0];
+  if (!f) return;
+  try {
+    state.cd.buffer = await readFileAsBuffer(f);
+    state.cd.name = f.name;
+    el.cdInfo.innerHTML = `<b>${f.name}</b> · ${fmtBytes(f.size)}`;
+    log(`ISO carregada: ${f.name}`);
+    refreshButtons();
+    applyMediaChange();
+  } catch (err) {
+    showError("Não foi possível ler o ISO: " + err.message);
+  }
+});
+el.btnCdEject.addEventListener("click", () => {
+  state.cd.buffer = null;
+  state.cd.name = "";
+  el.cdInput.value = "";
+  el.cdInfo.textContent = "Nenhum ISO carregado.";
+  log("CD-ROM ejetado.");
+  refreshButtons();
+  applyMediaChange();
+});
+
+/* ---------- HDD ---------- */
+el.btnCreateHdd.addEventListener("click", () => {
+  const mb = parseInt(el.hddSize.value, 10);
+  state.hdd.buffer = new ArrayBuffer(mb * 1024 * 1024);
+  state.hdd.name = `HDD_vazio_${mb}MB.img`;
+  state.hdd.isRam = true;
+  state.hdd.sizeMB = mb;
+  el.hddInfo.innerHTML = `<b>${state.hdd.name}</b> · ${mb} MB (RAM)`;
+  el.hddInput.value = "";
+  log(`HDD vazio criado: ${mb} MB (na RAM).`);
+  refreshButtons();
+  applyMediaChange();
+});
+
+el.hddInput.addEventListener("change", async (e) => {
+  const f = e.target.files[0];
+  if (!f) return;
+  try {
+    state.hdd.buffer = await readFileAsBuffer(f);
+    state.hdd.name = f.name;
+    state.hdd.isRam = false;
+    state.hdd.sizeMB = Math.round(f.size / 1024 / 1024);
+    el.hddInfo.innerHTML = `<b>${f.name}</b> · ${fmtBytes(f.size)}`;
+    log(`HDD carregado: ${f.name}`);
+    refreshButtons();
+    applyMediaChange();
+  } catch (err) {
+    showError("Não foi possível ler o HDD: " + err.message);
+  }
+});
+
+/* Extrai o conteúdo atual do disco virtual da VM. */
+function getHddBytes() {
+  return new Promise((resolve) => {
+    const img = state.emulator && state.emulator.disk_images && state.emulator.disk_images.hda;
+    if (img && typeof img.get_buffer === "function") {
+      img.get_buffer((buf) => resolve(buf));
+    } else {
+      log("Aviso: API interna de leitura não encontrada; exportando buffer original.");
+      resolve(state.hdd.buffer);
+    }
+  });
+}
+
+el.btnDownloadHdd.addEventListener("click", async () => {
+  if (!state.hdd.buffer) return;
+  try {
+    const bytes = await getHddBytes();
+    const blob = new Blob([bytes], { type: "application/octet-stream" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = state.hdd.name.replace(/\.img$/i, "") + "_atualizado.img";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+    log(`HDD exportado (${fmtBytes(bytes.byteLength)}).`);
+  } catch (err) {
+    showError("Falha ao exportar HDD: " + err.message);
+  }
+});
+
+el.btnRemoveHdd.addEventListener("click", () => {
+  state.hdd = { buffer: null, name: "", isRam: false, sizeMB: 0 };
+  el.hddInfo.textContent = "Nenhum HDD configurado.";
+  el.hddInput.value = "";
+  log("HDD removido.");
+  refreshButtons();
+  applyMediaChange();
+});
+
+/* ---------- Disquete ---------- */
+el.fdaInput.addEventListener("change", async (e) => {
+  const f = e.target.files[0];
+  if (!f) return;
+  try {
+    state.fda.buffer = await readFileAsBuffer(f);
+    state.fda.name = f.name;
+    el.fdaInfo.innerHTML = `<b>${f.name}</b> · ${fmtBytes(f.size)}`;
+    log(`Disquete carregado: ${f.name}`);
+    refreshButtons();
+    applyMediaChange();
+  } catch (err) {
+    showError("Não foi possível ler o disquete: " + err.message);
+  }
+});
+el.btnFdaRemove.addEventListener("click", () => {
+  state.fda = { buffer: null, name: "" };
+  el.fdaInfo.textContent = "Nenhum disquete carregado.";
+  el.fdaInput.value = "";
+  log("Disquete removido.");
+  refreshButtons();
+  applyMediaChange();
+});
+
+/* ---------- Controles de energia e tela ---------- */
+el.btnPower.addEventListener("click", powerOn);
+el.btnStop.addEventListener("click", stopVM);
+el.btnPause.addEventListener("click", togglePause);
+el.btnReset.addEventListener("click", resetVM);
+el.btnCAD.addEventListener("click", sendCtrlAltDel);
+
+el.btnCapture.addEventListener("click", () => {
+  const canvas = el.screen.querySelector("canvas");
+  if (canvas && canvas.requestPointerLock) {
+    canvas.requestPointerLock();
+    log("Mouse capturado (Esc para liberar).");
+  }
+});
+
+/* ---------- FPS e velocidade ---------- */
+setInterval(() => {
+  el.fps.textContent = state.frameCount;
+  state.frameCount = 0;
+
+  const em = state.emulator;
+  if (em && state.status === "running" && typeof em.get_instruction_counter === "function") {
+    const now = em.get_instruction_counter();
+    if (state.lastInstr !== null) {
+      const mips = (now - state.lastInstr) / 1e6;
+      el.speed.textContent = mips.toFixed(1) + " MIPS";
+    }
+    state.lastInstr = now;
+  } else {
+    el.speed.textContent = "—";
+    state.lastInstr = null;
+  }
+}, 1000);
+
+/* ---------- Inicialização ---------- */
+window.addEventListener("beforeunload", destroyEmulator);
+populateSystems();
+setStatus("stopped");
+log("Pronto. Baixe um sistema pronto ou carregue mídias e clique em Iniciar.");
+</script>
+</body>
+  </html>
